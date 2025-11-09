@@ -1,0 +1,3 @@
+[servidores]
+smrd02 ansible_host=192.168.1.190 ansible_user=ansibleadmin
+smrd01 ansible_host=192.168.1.193 ansible_user=ansibleadmin

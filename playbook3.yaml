@@ -1,0 +1,36 @@
+- name: Unir equipos Linux Mint al dominio AD
+  hosts: servidores
+  become: yes
+  tasks:
+    - name: Verificar estado actual del dominio
+      shell: realm list
+      register: realm_status
+      ignore_errors: yes
+
+    - name: Mostrar estado actual
+      debug:
+        var: realm_status.stdout_lines
+      when: realm_status.stdout is defined
+
+    - name: Unir equipo al dominio usando realm (shell)
+      shell: |
+        echo "Iniciando unión al dominio..."
+        realm join -v --user=administrador iesmhp.local
+        echo "Comando completado"
+      register: join_result
+      ignore_errors: yes
+
+    - name: Mostrar resultado de la unión
+      debug:
+        msg: "{{ join_result }}"
+      when: join_result is defined
+
+    - name: Verificar estado final
+      shell: realm list
+      register: final_status
+      ignore_errors: yes
+      
+    - name: Mostrar estado final
+      debug:
+        var: final_status.stdout_lines
+      when: final_status.stdout is defined

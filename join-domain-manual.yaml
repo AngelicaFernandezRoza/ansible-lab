@@ -1,0 +1,89 @@
+---
+- name: Unir equipos al dominio iesmhp.local y configurar XRDP
+  hosts: servidores
+  become: true
+  vars:
+    domain_name: "iesmhp.local"
+    domain_admin: "administrador"
+    allowed_group: "AulaSMRD@iesmhp.local"
+
+  vars_prompt:
+    - name: domain_password
+      prompt: "Introduce la contraseña de administrador"
+      private: yes
+
+  tasks:
+    - name: Actualizar repositorios
+      apt:
+        update_cache: yes
+
+    - name: Instalar paquetes necesarios
+      apt:
+        name:
+          - realmd
+          - sssd
+          - sssd-tools
+          - libnss-sss
+          - libpam-sss
+          - adcli
+          - samba-common
+          - krb5-user
+          - oddjob
+          - oddjob-mkhomedir
+          - python3-pexpect
+          - xfce4
+          - xrdp
+        state: present
+        install_recommends: yes
+
+    - name: Descubrir el dominio
+      command: realm discover {{ domain_name }}
+      register: realm_discover
+      changed_when: false
+
+    - name: Unir al dominio (como en el proceso manual)
+      expect:
+        command: "realm join {{ domain_name }}"
+        responses:
+          "[Pp]assword.*:": "{{ domain_password }}"
+        timeout: 300
+      register: join_realm
+      expect:
+        command: kinit {{ domain_admin }}
+        responses:
+          "Password for .*": "{{ domain_password }}"
+      no_log: true
+
+    - name: Permitir acceso al grupo AulaSMRD
+      command: "realm permit --groups '{{ allowed_group }}'"
+      when: join_realm is success
+
+    - name: Permitir acceso al grupo AulaSMRD
+      command: "realm permit --groups '{{ allowed_group }}'"
+      register: permit_result
+      changed_when: permit_result.rc == 0
+
+    - name: Configurar creación automática de directorios home
+      command: pam-auth-update --enable mkhomedir
+
+    - name: Configurar XRDP para usar XFCE4
+      lineinfile:
+        path: /etc/xrdp/startwm.sh
+        insertbefore: '^exec.*'
+        line: 'startxfce4'
+        state: present
+
+    - name: Reiniciar XRDP
+      service:
+        name: xrdp
+        state: restarted
+        enabled: yes
+
+    - name: Verificar la unión al dominio
+      command: realm list
+      register: realm_list
+      changed_when: false
+
+    - name: Mostrar resultado de la unión al dominio
+      debug:
+        var: realm_list.stdout_lines

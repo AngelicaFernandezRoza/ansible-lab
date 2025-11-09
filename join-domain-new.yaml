@@ -1,0 +1,140 @@
+---
+- name: Unir equipos al dominio iesmhp.local
+  hosts: servidores
+  become: true
+  vars:
+    domain_name: "iesmhp.local"
+    domain_admin: "administrador@iesmhp.local"
+
+  vars_prompt:
+    - name: domain_password
+      prompt: "Introduce la contraseña del administrador del dominio"
+      private: yes
+
+  tasks:
+    - name: Actualizar caché de apt
+      apt:
+        update_cache: yes
+      when: ansible_distribution == 'Debian' or ansible_distribution == 'Ubuntu'
+
+    - name: Instalar paquetes necesarios
+      apt:
+        name:
+          - realmd
+          - sssd
+          - sssd-tools
+          - libnss-sss
+          - libpam-sss
+          - adcli
+          - samba-common
+          - oddjob
+          - oddjob-mkhomedir
+          - python3-pexpect
+          - packagekit
+          - krb5-user
+        state: present
+
+    - name: Asegurarse de que sssd está detenido
+      service:
+        name: sssd
+        state: stopped
+      ignore_errors: yes
+
+    - name: Limpiar configuración anterior de sssd
+      file:
+        path: /etc/sssd/sssd.conf
+        state: absent
+
+    - name: Configurar Kerberos
+      copy:
+        dest: /etc/krb5.conf
+        content: |
+          [libdefaults]
+          default_realm = {{ domain_name | upper }}
+          dns_lookup_realm = true
+          dns_lookup_kdc = true
+          ticket_lifetime = 24h
+          renew_lifetime = 7d
+          forwardable = true
+          rdns = false
+
+          [realms]
+          {{ domain_name | upper }} = {
+            kdc = {{ domain_name }}
+            admin_server = {{ domain_name }}
+          }
+
+          [domain_realm]
+          .{{ domain_name }} = {{ domain_name | upper }}
+          {{ domain_name }} = {{ domain_name | upper }}
+        mode: '0644'
+
+    - name: Descubrir el dominio
+      command: realm discover {{ domain_name }}
+      register: realm_discover
+      changed_when: false
+      ignore_errors: yes
+
+    - name: Unir al dominio
+      expect:
+        command: "realm join -v -U {{ domain_admin }} {{ domain_name }} --install=/
+                 --membership-software=adcli --computer-ou='OU=Linux,DC=iesmhp,DC=local'"
+        responses:
+          "Password for .*": "{{ domain_password }}"
+        timeout: 300
+      register: join_realm
+      failed_when: join_realm.rc != 0 and "Already joined to this domain" not in join_realm.stdout
+      changed_when: "'Already joined to this domain' not in join_realm.stdout"
+
+    - name: Configurar creación automática de directorios home
+      command: pam-auth-update --enable mkhomedir
+      when: ansible_distribution == 'Debian' or ansible_distribution == 'Ubuntu'
+
+    - name: Configurar SSSD
+      blockinfile:
+        path: /etc/sssd/sssd.conf
+        create: yes
+        mode: '0600'
+        block: |
+          [sssd]
+          domains = {{ domain_name }}
+          config_file_version = 2
+          services = nss, pam, sudo
+          full_name_format = %1$s
+
+          [domain/{{ domain_name }}]
+          ad_domain = {{ domain_name }}
+          krb5_realm = {{ domain_name | upper }}
+          realmd_tags = manages-system joined-with-adcli
+          cache_credentials = True
+          id_provider = ad
+          auth_provider = ad
+          access_provider = ad
+          chpass_provider = ad
+          ldap_schema = ad
+          dyndns_update = true
+          dyndns_refresh_interval = 43200
+          dyndns_update_ptr = true
+          krb5_store_password_if_offline = True
+          default_shell = /bin/bash
+          ldap_id_mapping = True
+          use_fully_qualified_names = False
+          fallback_homedir = /home/%u
+          ad_maximum_machine_account_password_age = 30
+          ad_gpo_access_control = permissive
+          enumerate = False
+          ldap_user_principal = nosuchattr
+
+    - name: Reiniciar SSSD
+      service:
+        name: sssd
+        state: restarted
+
+    - name: Verificar la unión al dominio
+      command: realm list
+      register: realm_list
+      changed_when: false
+
+    - name: Mostrar resultado de la unión al dominio
+      debug:
+        var: realm_list.stdout_lines

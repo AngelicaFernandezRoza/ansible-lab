@@ -1,0 +1,80 @@
+---
+- name: Unir equipos Linux Mint al dominio AD
+  hosts: servidores
+  become: yes
+  vars:
+    dominio: iesmhp.local
+    usuario_ad: angelicatic
+    contrasena_ad: Infiesto11  # O mejor: usar vault de Ansible
+    dns_ip: 192.168.1.100
+  tasks:
+    # - name: Instalar paquetes necesarios
+    #   apt:
+    #     name:
+    #       - realmd
+    #       - sssd
+    #       - sssd-tools
+    #       - adcli
+    #       - oddjob
+    #       - oddjob-mkhomedir
+    #       - samba-common
+    #       - samba-common-bin
+    #       - packagekit
+    #     state: present
+    #     update_cache: yes
+
+    - name: Configurar /etc/systemd/resolved.conf
+      lineinfile:
+        path: /etc/systemd/resolved.conf
+        regexp: '^DNS='
+        line: "DNS={{ dns_ip }}"
+        state: present
+      notify: Restart systemd-resolved
+
+    - name: Configurar dominios en /etc/systemd/resolved.conf
+      lineinfile:
+        path: /etc/systemd/resolved.conf
+        regexp: '^Domains='
+        line: "Domains={{ dominio }}"
+        state: present
+      notify: Restart systemd-resolved
+
+    - name: Comprobar que se resolvió el dominio
+      command: nslookup {{ dominio }}
+      register: nslookup_result
+      changed_when: false
+      failed_when: nslookup_result.rc != 0
+
+    - name: Mostrar resultado de nslookup
+      debug:
+        var: nslookup_result.stdout
+
+
+    - name: Descubrir el dominio
+      command: realm discover {{ dominio }}
+      register: realm_discover
+      changed_when: false
+      failed_when: realm_discover.rc != 0
+
+    - name: Mostrar resultado de realm discover
+      debug:
+        var: realm_discover.stdout
+
+    - name: Unir el equipo al dominio AD
+      expect:
+        command: "realm join --user={{ usuario_ad }} {{ dominio }}"
+        responses:
+          'Password for {{ usuario_ad }}:': "{{ contrasena_ad }}"
+      register: join_result
+      failed_when: join_result.rc != 0
+
+    - name: Mostrar resultado de unión al dominio
+      debug:
+        var: join_result.stdout
+
+
+  handlers:
+    - name: Restart systemd-resolved
+      systemd:
+        name: systemd-resolved
+        state: restarted

@@ -1,0 +1,50 @@
+---
+- name: Unir equipos al dominio iesmhp.local
+  hosts: servidores
+  become: true
+  vars:
+    domain_name: "iesmhp.local"
+    domain_admin: "administrador"
+  vars_prompt:
+    - name: domain_password
+      prompt: "Introduce la contraseña del administrador"
+      private: yes
+
+  tasks:
+    - name: Instalar paquetes necesarios
+      apt:
+        name:
+          - realmd
+          - sssd
+          - oddjob
+          - oddjob-mkhomedir
+          - adcli
+          - samba-common
+          - python3-pexpect
+          - krb5-user
+        state: present
+        update_cache: yes
+        
+
+    - name: Descubrir el dominio
+      command: realm discover {{ domain_name }}
+      register: realm_discover
+      changed_when: false
+      
+    - name: Unir al dominio
+      expect:
+        command: realm join {{ domain_name }} -U {{ domain_admin }}
+        responses:
+          "Password for .*": "{{ domain_password }}"
+      register: join_realm
+      failed_when: join_realm.rc != 0
+      changed_when: "'Already joined to this domain' not in join_realm.stdout"
+
+    - name: Configurar la creación automática de directorios home
+      command: pam-auth-update --enable mkhomedir
+      when: ansible_distribution == 'Ubuntu' or ansible_distribution == 'Debian'
+      
+    - name: Reiniciar el servicio sssd
+      service:
+        name: sssd
+        state: restarted

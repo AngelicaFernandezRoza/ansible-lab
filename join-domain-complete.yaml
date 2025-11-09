@@ -1,0 +1,113 @@
+---
+- name: Unir equipos al dominio iesmhp.local
+  hosts: servidores
+  become: true
+  vars:
+    domain_name: "iesmhp.local"
+    domain_admin: "administrador"
+    domain_password: "Infiesto@11"  # Reemplaza con la contraseña correcta
+    allowed_group: "AulaSMRD@iesmhp.local"
+    dns_server: "192.168.1.100"
+
+  tasks:
+    - name: Configurar Kerberos
+      copy:
+        dest: /etc/krb5.conf
+        content: |
+          [libdefaults]
+          default_realm = {{ domain_name | upper }}
+          permitted_enctypes = aes256-cts-hmac-sha1-96 aes128-cts-hmac-sha1-96 rc4-hmac
+          allow_weak_crypto = true
+
+          [realms]
+          {{ domain_name | upper }} = {
+            kdc = {{ dns_server }}
+            admin_server = {{ dns_server }}
+          }
+
+          [domain_realm]
+          .{{ domain_name }} = {{ domain_name | upper }}
+          {{ domain_name }} = {{ domain_name | upper }}
+        mode: '0644'
+      register: krb5_config
+      tags: kerberos
+    - name: Configurar DNS en resolved.conf
+      copy:
+        dest: /etc/systemd/resolved.conf
+        content: |
+          [Resolve]
+          DNS={{ dns_server }}
+          Domains={{ domain_name }}
+        mode: '0644'
+      register: dns_config
+
+    - name: Reiniciar systemd-resolved
+      systemd:
+        name: systemd-resolved
+        state: restarted
+      when: dns_config.changed
+
+    - name: Verificar resolución DNS
+      command: nslookup {{ domain_name }}
+      register: nslookup_check
+      changed_when: false
+
+    - name: Actualizar repositorios
+      apt:
+        update_cache: yes
+
+    - name: Instalar paquetes necesarios
+      apt:
+        name:
+          - realmd
+          - sssd
+          - adcli
+          - samba-common
+          - samba-common-bin
+          - oddjob
+          - oddjob-mkhomedir
+          - packagekit
+          - krb5-user
+          - xfce4
+          - xrdp
+        state: present
+
+    - name: Descubrir el dominio
+      command: realm discover {{ domain_name }}
+      register: realm_discover
+      changed_when: false
+
+    - name: Unir al dominio
+      shell: echo "{{ domain_password }}" | realm join --user={{ domain_admin }} {{ domain_name }}
+      register: join_result
+      failed_when: join_result.rc != 0 and "Already joined to this domain" not in join_result.stderr
+      ignore_errors: true
+
+    - name: Permitir acceso al grupo AulaSMRD
+      command: "realm permit --groups '{{ allowed_group }}'"
+      when: join_result is success
+
+    - name: Configurar creación automática de directorios home
+      command: pam-auth-update --enable mkhomedir
+
+    - name: Configurar XRDP para usar XFCE4
+      lineinfile:
+        path: /etc/xrdp/startwm.sh
+        insertbefore: '^exec.*'
+        line: 'startxfce4'
+        state: present
+
+    - name: Reiniciar XRDP
+      service:
+        name: xrdp
+        state: restarted
+        enabled: yes
+
+    - name: Verificar estado de la unión al dominio
+      command: realm list
+      register: realm_status
+      changed_when: false
+
+    - name: Mostrar estado de la unión al dominio
+      debug:
+        var: realm_status.stdout_lines

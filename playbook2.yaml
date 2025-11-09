@@ -1,0 +1,40 @@
+- name: Unir equipos Linux Mint al dominio AD
+  hosts: servidores
+  become: yes
+  vars:
+    dominio: iesmhp.local
+    usuario_ad: angelicatic
+    contrasena_ad: Infiesto11  # O mejor: usar vault de Ansible
+    dns_ip: 192.168.1.100
+  tasks:
+    - name: Instalar python3-pexpect
+      apt:
+        name: python3-pexpect
+        state: present
+        
+    - name: Descubrir el dominio
+      command: realm discover {{ dominio }}
+      register: realm_discover
+      changed_when: false
+      failed_when: realm_discover.rc != 0
+
+    - name: Mostrar resultado de realm discover
+      debug:
+        var: realm_discover.stdout
+
+    - name: Unir al dominio
+      expect:
+        command: realm join {{ dominio }} -U {{ usuario_ad }}
+        responses:
+          Password for .*: "{{ contrasena_ad }}"
+      register: join_realm
+
+    - name: Verificar la unión al dominio
+      command: realm list
+      register: realm_list
+      changed_when: false
+
+    - name: Mostrar resultado de la unión al dominio
+      debug:
+        var: realm_list.stdout
+        
